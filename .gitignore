@@ -1,0 +1,7 @@
+.claude/
+n8n_data/
+*.bak
+*.bak2
+*.zip
+
+.n8n_data/storage/
