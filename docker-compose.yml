@@ -13,6 +13,7 @@ services:
     environment:
       - TZ=Asia/Kolkata
       - N8N_SECURE_COOKIE=false
+      - EXECUTIONS_TIMEOUT_MAX=7200
 
     volumes:
       - ./n8n_data:/home/node/.n8n

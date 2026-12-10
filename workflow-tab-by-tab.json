@@ -274,7 +274,9 @@
           "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.spreadsheet_id }}?fields=sheets(properties(title,sheetId,hidden))",
           "authentication": "predefinedCredentialType",
           "nodeCredentialType": "googleSheetsOAuth2Api",
-          "options": {}
+          "options": {
+            "timeout": 60000
+          }
         },
         "id": "c22b3baa-1f2c-4cbd-83bf-65b047c8468b",
         "name": "List All Sheet Tabs",
@@ -317,40 +319,6 @@
           "sheetName": {
             "__rl": true,
             "mode": "name",
-            "value": "={{ $json.sheetTitle }}"
-          },
-          "options": {}
-        },
-        "id": "914cb0b7-fbf1-4fe6-87fc-0d98a4b66511",
-        "name": "Read Rows From All Tabs",
-        "type": "n8n-nodes-base.googleSheets",
-        "typeVersion": 4.5,
-        "position": [
-          -2400,
-          720
-        ],
-        "alwaysOutputData": true,
-        "credentials": {
-          "googleSheetsOAuth2Api": {
-            "id": "Z0yZa2VElxJJ9Bkg",
-            "name": "Google Sheets account"
-          }
-        },
-        "onError": "continueRegularOutput",
-        "retryOnFail": true,
-        "maxTries": 5,
-        "waitBetweenTries": 5000
-      },
-      {
-        "parameters": {
-          "documentId": {
-            "__rl": true,
-            "mode": "id",
-            "value": "={{ $('Workflow Config').first().json.spreadsheet_id }}"
-          },
-          "sheetName": {
-            "__rl": true,
-            "mode": "name",
             "value": "={{ $('Workflow Config').first().json.tracker_tab }}"
           },
           "options": {}
@@ -378,7 +346,7 @@
       },
       {
         "parameters": {
-          "jsCode": "/*\n * Normalizes messy rows from every raw tab into one consistent structure,\n * then overlays saved outreach state from the Tracker tab (matched by email).\n *  - Headers are matched case/space/underscore-insensitively against synonyms\n *  - Empty rows are dropped\n *  - Rows without a valid email address are dropped (per spec)\n *  - Missing optional fields are preserved and flagged in `data_flags`\n *  - Duplicate emails across tabs: first occurrence wins\n */\nconst FIELD_SYNONYMS = {\n  company: ['company', 'companyname', 'org', 'organisation', 'organization', 'employer', 'firm', 'startup'],\n  recruiter_name: ['recruitername', 'recruiter', 'name', 'contactname', 'contact', 'hrname', 'hr', 'person', 'pocname', 'poc', 'fullname', 'contactperson', 'hiringmanager'],\n  email: ['email', 'emailid', 'emailaddress', 'mail', 'mailid', 'contactemail', 'recruiteremail', 'workemail', 'hremail'],\n  job_role: ['jobrole', 'role', 'position', 'jobtitle', 'title', 'designation', 'profile', 'opening', 'vacancy', 'jobposition'],\n  linkedin: ['linkedin', 'linkedinurl', 'linkedinprofile', 'linkedinlink', 'li', 'profileurl'],\n  source: ['source', 'foundvia', 'platform', 'portal', 'via', 'jobboard', 'referral', 'sourcedfrom'],\n  status: ['status', 'outreachstatus', 'mailstatus', 'stage'],\n  mail_count: ['mailcount', 'mailssent', 'emailssent', 'mailno', 'followupcount', 'emailcount', 'count'],\n  last_mail_date: ['lastmaildate', 'lastmail', 'lastsent', 'lastemaildate', 'lastcontacted', 'lastsentdate'],\n  next_mail_date: ['nextmaildate', 'nextmail', 'nextfollowup', 'nextsend', 'followupdate', 'nextsenddate'],\n  reply_status: ['replystatus', 'reply', 'replied', 'response', 'responsestatus'],\n  gmail_thread_id: ['gmailthreadid', 'threadid', 'thread', 'gmailthread'],\n  notes: ['notes', 'note', 'remarks', 'comments', 'comment', 'extra'],\n  city: ['city', 'location', 'joblocation', 'worklocation', 'baselocation', 'place', 'region',\n         'office', 'officelocation', 'hq', 'headquarters', 'basedin', 'area', 'geo', 'citytown'],\n};\nconst TRACKING_FIELDS = ['status', 'mail_count', 'last_mail_date', 'next_mail_date', 'reply_status', 'gmail_thread_id', 'notes'];\nconst OPTIONAL_INFO_FIELDS = ['company', 'recruiter_name', 'job_role', 'linkedin', 'source', 'city'];\nconst EMAIL_RE = /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$/;\n// A cell may hold several addresses (\"a@x.com, b@y.com,\") or stray commas/brackets.\n// Split on separators, strip junk, keep only valid, de-duplicated addresses.\nconst extractEmails = text => {\n  const found = [];\n  for (let t of String(text || '').split(/[\\s,;<>()\\[\\]\"]+/)) {\n    t = t.replace(/^mailto:/i, '').replace(/[.:]+$/, '').toLowerCase();\n    if (EMAIL_RE.test(t) && !found.includes(t)) found.push(t);\n  }\n  return found;\n};\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// --- Safety: stop loudly if the sheets could not be read (flaky network) instead of carrying on\n//     with an empty list, which would either send nothing or re-mail people already contacted.\nconst trackerRead = $('Read Tracker State').all();\nconst trackerErr = trackerRead.find(t => t.json && t.json.error);\nif (trackerErr) throw new Error('Tracker tab could not be read, stopping so nobody is mailed twice: ' + String(trackerErr.json.error).slice(0, 200));\nconst rawRead = $('Read Rows From All Tabs').all();\nif (!rawRead.some(t => t.json && !t.json.error)) {\n  const e = rawRead.find(t => t.json && t.json.error);\n  throw new Error('No rows could be read from the sheet tabs, stopping (next run will retry): ' + String(e ? e.json.error : 'empty result').slice(0, 200));\n}\n\n// --- Tracker rows (canonical outreach state), keyed by email ---\nconst tracker = {};\nfor (const t of $('Read Tracker State').all()) {\n  const j = t.json || {};\n  const em = String(j.email || '').trim().toLowerCase();\n  if (EMAIL_RE.test(em)) tracker[em] = j;\n}\n\n// --- Raw rows from all tabs ---\nconst tabItems = $('Select Raw Data Tabs').all();\nconst rawItems = $('Read Rows From All Tabs').all();\nconst out = [];\nconst seen = new Set();\n\nfor (const it of rawItems) {\n  const raw = it.json || {};\n  if (raw.error) continue; // a tab failed to read; its error item is skipped, run continues\n\n  // Resolve which tab this row came from (paired item -> tab list)\n  let idx = 0;\n  const p = it.pairedItem;\n  if (typeof p === 'number') idx = p;\n  else if (p && typeof p.item === 'number') idx = p.item;\n  const sourceTab = (tabItems[idx] && tabItems[idx].json.sheetTitle) || 'unknown';\n\n  const rawKeys = Object.keys(raw).filter(k => k !== 'row_number');\n\n  // Drop fully empty rows\n  const hasAnyValue = rawKeys.some(k => raw[k] !== null && raw[k] !== undefined && String(raw[k]).trim() !== '');\n  if (!hasAnyValue) continue;\n\n  // Map raw headers -> canonical fields\n  const byNorm = {};\n  for (const k of rawKeys) { const nk = norm(k); if (!(nk in byNorm)) byNorm[nk] = k; }\n  const used = new Set();\n  const row = {};\n  for (const [field, synonyms] of Object.entries(FIELD_SYNONYMS)) {\n    let val = '';\n    for (const syn of synonyms) {\n      const rk = byNorm[syn];\n      if (rk !== undefined && !used.has(rk)) {\n        const v = raw[rk];\n        if (v !== null && v !== undefined && String(v).trim() !== '') {\n          val = String(v).trim();\n          used.add(rk);\n          break;\n        }\n      }\n    }\n    row[field] = val;\n  }\n\n  // Drop rows with missing/invalid email addresses (per spec).\n  // One cell with several addresses becomes one contact per address.\n  const addrs = extractEmails(row.email);\n  if (addrs.length === 0) continue;\n  const multi = addrs.length > 1;\n  const baseRow = row;\n  for (const addr of addrs) {\n  const row = { ...baseRow };\n  row.email = addr;\n\n  // Dedupe across tabs\n  if (seen.has(row.email)) continue;\n  seen.add(row.email);\n\n  // Overlay Tracker state - Tracker is the source of truth for outreach state\n  const saved = tracker[row.email];\n  if (saved) {\n    for (const f of TRACKING_FIELDS) {\n      const v = saved[f];\n      if (v !== null && v !== undefined && String(v).trim() !== '') row[f] = String(v).trim();\n    }\n  }\n\n  // Defaults + flags: missing fields never break the row, they are just marked\n  const flags = [];\n  for (const f of OPTIONAL_INFO_FIELDS) if (!row[f]) flags.push('missing:' + f);\n  if (!row.status) row.status = 'Pending';\n  if (!row.reply_status) row.reply_status = 'No Reply';\n  const mc = parseInt(row.mail_count, 10);\n  row.mail_count = Number.isFinite(mc) && mc >= 0 ? mc : 0;\n  row.source_tab = sourceTab;\n  row.source_row = (raw.row_number !== undefined && raw.row_number !== null) ? raw.row_number : '';\n  // Shared multi-address row: never delete it from the source tab if one address bounces\n  if (multi) row.source_row = '';\n  row.data_flags = flags.join(', ');\n\n  out.push({ json: row });\n  }\n}\n\nreturn out;"
+          "jsCode": "/*\n * Normalizes messy rows from every raw tab into one consistent structure,\n * then overlays saved outreach state from the Tracker tab (matched by email).\n *  - Headers are matched case/space/underscore-insensitively against synonyms\n *  - Empty rows are dropped\n *  - Rows without a valid email address are dropped (per spec)\n *  - Missing optional fields are preserved and flagged in `data_flags`\n *  - Duplicate emails across tabs: first occurrence wins\n */\nconst FIELD_SYNONYMS = {\n  company: ['company', 'companyname', 'org', 'organisation', 'organization', 'employer', 'firm', 'startup'],\n  recruiter_name: ['recruitername', 'recruiter', 'name', 'contactname', 'contact', 'hrname', 'hr', 'person', 'pocname', 'poc', 'fullname', 'contactperson', 'hiringmanager'],\n  email: ['email', 'emailid', 'emailaddress', 'mail', 'mailid', 'contactemail', 'recruiteremail', 'workemail', 'hremail'],\n  job_role: ['jobrole', 'role', 'position', 'jobtitle', 'title', 'designation', 'profile', 'opening', 'vacancy', 'jobposition'],\n  linkedin: ['linkedin', 'linkedinurl', 'linkedinprofile', 'linkedinlink', 'li', 'profileurl'],\n  source: ['source', 'foundvia', 'platform', 'portal', 'via', 'jobboard', 'referral', 'sourcedfrom'],\n  status: ['status', 'outreachstatus', 'mailstatus', 'stage'],\n  mail_count: ['mailcount', 'mailssent', 'emailssent', 'mailno', 'followupcount', 'emailcount', 'count'],\n  last_mail_date: ['lastmaildate', 'lastmail', 'lastsent', 'lastemaildate', 'lastcontacted', 'lastsentdate'],\n  next_mail_date: ['nextmaildate', 'nextmail', 'nextfollowup', 'nextsend', 'followupdate', 'nextsenddate'],\n  reply_status: ['replystatus', 'reply', 'replied', 'response', 'responsestatus'],\n  gmail_thread_id: ['gmailthreadid', 'threadid', 'thread', 'gmailthread'],\n  notes: ['notes', 'note', 'remarks', 'comments', 'comment', 'extra'],\n  city: ['city', 'location', 'joblocation', 'worklocation', 'baselocation', 'place', 'region',\n         'office', 'officelocation', 'hq', 'headquarters', 'basedin', 'area', 'geo', 'citytown'],\n};\nconst TRACKING_FIELDS = ['status', 'mail_count', 'last_mail_date', 'next_mail_date', 'reply_status', 'gmail_thread_id', 'notes'];\nconst OPTIONAL_INFO_FIELDS = ['company', 'recruiter_name', 'job_role', 'linkedin', 'source', 'city'];\nconst EMAIL_RE = /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$/;\n// A cell may hold several addresses (\"a@x.com, b@y.com,\") or stray commas/brackets.\n// Split on separators, strip junk, keep only valid, de-duplicated addresses.\nconst extractEmails = text => {\n  const found = [];\n  for (let t of String(text || '').split(/[\\s,;<>()\\[\\]\"]+/)) {\n    t = t.replace(/^mailto:/i, '').replace(/[.:]+$/, '').toLowerCase();\n    if (EMAIL_RE.test(t) && !found.includes(t)) found.push(t);\n  }\n  return found;\n};\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// --- Safety: stop loudly if the sheets could not be read (flaky network) instead of carrying on\n//     with an empty list, which would either send nothing or re-mail people already contacted.\nconst trackerRead = $('Read Tracker State').all();\nconst trackerErr = trackerRead.find(t => t.json && t.json.error);\nif (trackerErr) throw new Error('Tracker tab could not be read, stopping so nobody is mailed twice: ' + String(trackerErr.json.error).slice(0, 200));\nconst rawRead = $('Read Rows From All Tabs').all();\nif (!rawRead.some(t => t.json && !t.json.error)) {\n  const e = rawRead.find(t => t.json && t.json.error);\n  throw new Error('No rows could be read from the sheet tabs, stopping (next run will retry): ' + String(e ? e.json.error : 'empty result').slice(0, 200));\n}\n\n// --- Tracker rows (canonical outreach state), keyed by email ---\nconst tracker = {};\nfor (const t of $('Read Tracker State').all()) {\n  const j = t.json || {};\n  const em = String(j.email || '').trim().toLowerCase();\n  if (EMAIL_RE.test(em)) tracker[em] = j;\n}\n\n// --- Raw rows from all tabs ---\nconst tabItems = $('Select Raw Data Tabs').all();\nconst rawItems = $('Read Rows From All Tabs').all();\nconst out = [];\nconst seen = new Set();\n\nfor (const it of rawItems) {\n  const raw = it.json || {};\n  if (raw.error) continue; // a tab failed to read; its error item is skipped, run continues\n\n  // Resolve which tab this row came from (paired item -> tab list)\n  let idx = 0;\n  const p = it.pairedItem;\n  if (typeof p === 'number') idx = p;\n  else if (p && typeof p.item === 'number') idx = p.item;\n  const sourceTab = raw.__tab || (tabItems[idx] && tabItems[idx].json.sheetTitle) || 'unknown';\n\n  const rawKeys = Object.keys(raw).filter(k => k !== 'row_number' && k !== '__tab');\n\n  // Drop fully empty rows\n  const hasAnyValue = rawKeys.some(k => raw[k] !== null && raw[k] !== undefined && String(raw[k]).trim() !== '');\n  if (!hasAnyValue) continue;\n\n  // Map raw headers -> canonical fields\n  const byNorm = {};\n  for (const k of rawKeys) { const nk = norm(k); if (!(nk in byNorm)) byNorm[nk] = k; }\n  const used = new Set();\n  const row = {};\n  for (const [field, synonyms] of Object.entries(FIELD_SYNONYMS)) {\n    let val = '';\n    for (const syn of synonyms) {\n      const rk = byNorm[syn];\n      if (rk !== undefined && !used.has(rk)) {\n        const v = raw[rk];\n        if (v !== null && v !== undefined && String(v).trim() !== '') {\n          val = String(v).trim();\n          used.add(rk);\n          break;\n        }\n      }\n    }\n    row[field] = val;\n  }\n\n  // Drop rows with missing/invalid email addresses (per spec).\n  // One cell with several addresses becomes one contact per address.\n  const addrs = extractEmails(row.email);\n  if (addrs.length === 0) continue;\n  const multi = addrs.length > 1;\n  const baseRow = row;\n  for (const addr of addrs) {\n  const row = { ...baseRow };\n  row.email = addr;\n\n  // Dedupe across tabs\n  if (seen.has(row.email)) continue;\n  seen.add(row.email);\n\n  // Overlay Tracker state - Tracker is the source of truth for outreach state\n  const saved = tracker[row.email];\n  if (saved) {\n    for (const f of TRACKING_FIELDS) {\n      const v = saved[f];\n      if (v !== null && v !== undefined && String(v).trim() !== '') row[f] = String(v).trim();\n    }\n  }\n\n  // Defaults + flags: missing fields never break the row, they are just marked\n  const flags = [];\n  for (const f of OPTIONAL_INFO_FIELDS) if (!row[f]) flags.push('missing:' + f);\n  if (!row.status) row.status = 'Pending';\n  if (!row.reply_status) row.reply_status = 'No Reply';\n  const mc = parseInt(row.mail_count, 10);\n  row.mail_count = Number.isFinite(mc) && mc >= 0 ? mc : 0;\n  row.source_tab = sourceTab;\n  row.source_row = (raw.row_number !== undefined && raw.row_number !== null) ? raw.row_number : '';\n  // Shared multi-address row: never delete it from the source tab if one address bounces\n  if (multi) row.source_row = '';\n  row.data_flags = flags.join(', ');\n\n  out.push({ json: row });\n  }\n}\n\nreturn out;"
         },
         "id": "8d0eaa2e-f30e-40a5-a459-67f10c087e61",
         "name": "Normalize & Merge Dataset",
@@ -855,7 +823,8 @@
               "reply_status": "={{ $json.reply_status || 'No Reply' }}",
               "gmail_thread_id": "={{ $json.gmail_thread_id || '' }}",
               "notes": "={{ $json.notes || '' }}",
-              "data_flags": "={{ $json.data_flags || '' }}"
+              "data_flags": "={{ $json.data_flags || '' }}",
+              "city": "={{ $json.city || '' }}"
             },
             "matchingColumns": [
               "email"
@@ -909,6 +878,24 @@
               {
                 "id": "source",
                 "displayName": "source",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true
+              },
+              {
+                "id": "city",
+                "displayName": "city",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true
+              },
+              {
+                "id": "source_tab",
+                "displayName": "source_tab",
                 "required": false,
                 "defaultMatch": false,
                 "display": true,
@@ -979,15 +966,6 @@
                 "canBeUsedToMatch": true
               },
               {
-                "id": "source_tab",
-                "displayName": "source_tab",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true
-              },
-              {
                 "id": "data_flags",
                 "displayName": "data_flags",
                 "required": false,
@@ -995,106 +973,6 @@
                 "display": true,
                 "type": "string",
                 "canBeUsedToMatch": true
-              },
-              {
-                "id": "action",
-                "displayName": "action",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "action_reason",
-                "displayName": "action_reason",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "mail_number",
-                "displayName": "mail_number",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "subject",
-                "displayName": "subject",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "body",
-                "displayName": "body",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "log_timestamp",
-                "displayName": "log_timestamp",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "log_mail_number",
-                "displayName": "log_mail_number",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "log_result",
-                "displayName": "log_result",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "log_thread_id",
-                "displayName": "log_thread_id",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
-              },
-              {
-                "id": "log_duration_ms",
-                "displayName": "log_duration_ms",
-                "required": false,
-                "defaultMatch": false,
-                "display": true,
-                "type": "string",
-                "canBeUsedToMatch": true,
-                "removed": false
               }
             ],
             "attemptToConvertTypes": false,
@@ -1807,7 +1685,9 @@
           "contentType": "json",
           "specifyBody": "json",
           "jsonBody": "={{ JSON.stringify({ values: [['OFF']] }) }}",
-          "options": {}
+          "options": {
+            "timeout": 60000
+          }
         },
         "id": "d12bd3fe-6527-4036-9639-f8405fc8d275",
         "name": "Turn Master Switch OFF",
@@ -1843,7 +1723,9 @@
           "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.spreadsheet_id }}/values/{{ encodeURIComponent($('Workflow Config').first().json.settings_tab + '!A2') }}",
           "authentication": "predefinedCredentialType",
           "nodeCredentialType": "googleSheetsOAuth2Api",
-          "options": {}
+          "options": {
+            "timeout": 60000
+          }
         },
         "id": "c3d0fe29-b0b8-45a9-b901-92e5b9e21f03",
         "name": "Re-check Switch",
@@ -1851,7 +1733,8 @@
         "position": [
           -2140,
           920
-        ]
+        ],
+        "executeOnce": true
       },
       {
         "parameters": {
@@ -1885,7 +1768,8 @@
         "position": [
           -1920,
           920
-        ]
+        ],
+        "executeOnce": true
       },
       {
         "typeVersion": 4.2,
@@ -1907,7 +1791,9 @@
           "contentType": "json",
           "specifyBody": "json",
           "jsonBody": "={{ JSON.stringify({ values: [['RUNNING ' + $('Workflow Config').first().json.run_started_at]] }) }}",
-          "options": {}
+          "options": {
+            "timeout": 60000
+          }
         },
         "id": "eed68537-a4af-43a9-8e4b-331336c6cb50",
         "name": "Mark Session Running",
@@ -1915,7 +1801,8 @@
         "position": [
           -1700,
           920
-        ]
+        ],
+        "executeOnce": true
       },
       {
         "parameters": {},
@@ -1939,6 +1826,48 @@
         "position": [
           -1480,
           920
+        ]
+      },
+      {
+        "parameters": {
+          "method": "GET",
+          "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Workflow Config').first().json.spreadsheet_id + '/values:batchGet?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE&' + $('Select Raw Data Tabs').all().map(i => 'ranges=' + encodeURIComponent(\"'\" + String(i.json.sheetTitle).replace(/'/g, \"''\") + \"'!A:Z\")).join('&') }}",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "googleSheetsOAuth2Api",
+          "options": {
+            "timeout": 120000
+          }
+        },
+        "id": "ad255b09-745e-4248-86e0-ae8d53c67f87",
+        "name": "Batch Read Tabs",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          -2540,
+          720
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "Z0yZa2VElxJJ9Bkg",
+            "name": "Google Sheets account"
+          }
+        },
+        "executeOnce": true,
+        "retryOnFail": true,
+        "maxTries": 5,
+        "waitBetweenTries": 10000
+      },
+      {
+        "parameters": {
+          "jsCode": "/*\n * Read Rows From All Tabs\n * Turns the single batchGet response into one item per sheet row, shaped exactly like the Google Sheets\n * node used to return it: header-keyed fields + row_number (actual sheet row). `__tab` carries the tab name.\n * One API call for all tabs keeps us far below Google's \"too many requests\" limit on a slow connection.\n */\nconst tabs = $('Select Raw Data Tabs').all().map(i => i.json.sheetTitle);\nconst resp = $input.first().json || {};\nconst out = [];\n(resp.valueRanges || []).forEach((vr, idx) => {\n  const values = vr.values || [];\n  if (values.length < 2) return;                       // empty tab or header only\n  const header = (values[0] || []).map(h => String(h ?? '').trim());\n  for (let r = 1; r < values.length; r++) {\n    const row = values[r] || [];\n    const obj = { row_number: r + 1, __tab: tabs[idx] || '' };\n    header.forEach((h, c) => { if (h && !(h in obj)) obj[h] = row[c] !== undefined ? row[c] : ''; });\n    out.push({ json: obj });\n  }\n});\nreturn out;\n"
+        },
+        "id": "9cd5f7d5-00a4-4363-a4a0-e08eb724c990",
+        "name": "Read Rows From All Tabs",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -2320,
+          720
         ]
       }
     ],
@@ -2009,7 +1938,7 @@
         "main": [
           [
             {
-              "node": "Read Rows From All Tabs",
+              "node": "Batch Read Tabs",
               "type": "main",
               "index": 0
             }
@@ -2569,12 +2498,24 @@
             }
           ]
         ]
+      },
+      "Batch Read Tabs": {
+        "main": [
+          [
+            {
+              "node": "Read Rows From All Tabs",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
       }
     },
     "settings": {
       "executionOrder": "v1",
       "binaryMode": "separate",
-      "availableInMCP": false
+      "availableInMCP": false,
+      "executionTimeout": 4200
     },
     "staticData": null,
     "meta": {
