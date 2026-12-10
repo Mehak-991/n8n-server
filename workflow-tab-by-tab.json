@@ -14,13 +14,13 @@
             "interval": [
               {
                 "field": "minutes",
-                "minutesInterval": 30
+                "minutesInterval": 5
               }
             ]
           }
         },
         "id": "a4278cf8-3af2-4ecf-92c2-5d182de6ef8e",
-        "name": "Schedule Trigger (Every 30 min)",
+        "name": "Schedule Trigger (Every 5 min)",
         "type": "n8n-nodes-base.scheduleTrigger",
         "typeVersion": 1.2,
         "position": [
@@ -157,6 +157,12 @@
                 "name": "city_aliases",
                 "type": "string",
                 "value": "{\"bangalore\": [\"bengaluru\", \"blr\", \"bangalore urban\", \"whitefield\", \"koramangala\", \"electronic city\"], \"delhi\": [\"new delhi\", \"delhi ncr\", \"ncr\", \"noida\", \"gurgaon\", \"gurugram\", \"faridabad\", \"ghaziabad\"], \"mumbai\": [\"bombay\", \"navi mumbai\", \"thane\", \"andheri\", \"powai\"], \"hyderabad\": [\"hyd\", \"secunderabad\", \"cyberabad\", \"gachibowli\", \"hitech city\"], \"pune\": [\"puna\", \"pimpri\", \"chinchwad\", \"hinjewadi\"], \"chennai\": [\"madras\", \"omr\", \"guindy\"], \"remote\": [\"work from home\", \"wfh\", \"anywhere\", \"fully remote\"]}"
+              },
+              {
+                "id": "d03",
+                "name": "session_minutes",
+                "value": 60,
+                "type": "number"
               }
             ]
           },
@@ -200,11 +206,14 @@
             "name": "Google Sheets account"
           }
         },
-        "onError": "continueRegularOutput"
+        "onError": "continueRegularOutput",
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000
       },
       {
         "parameters": {
-          "jsCode": "/*\n * Reads the Settings tab and produces the run-level gates:\n *   Gate 1 - Master switch: Settings!A2 must be \"ON\"\n *   Gate 2 - Send window: 10:00-18:00 Asia/Kolkata\n *   Plus   - the ticked city checkboxes (see \"Apply City Filter\")\n * Outside either gate the workflow exits cleanly via the \"Proceed?\" IF node.\n */\nconst cfg = $('Workflow Config').first().json;\nconst rows = $input.all().map(r => r.json || {});\n\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\nconst isTicked = v => ['true', 'yes', 'y', '1', 'x', 'on', 'checked', '✓', '✔', '☑', '✅']\n  .includes(String(v ?? '').replace(/️/g, '').trim().toLowerCase());\n\n// --- Master switch: first non-empty value under the master_switch column ---\nlet sw = '';\nfor (const j of rows) {\n  const keys = Object.keys(j).filter(k => k !== 'row_number' && k !== 'error');\n  if (!keys.length) continue;\n  const preferred = keys.find(k => /master|switch|on.?off/i.test(k));\n  const v = String(j[preferred || keys[0]] ?? '').trim().toUpperCase();\n  if (v) { sw = v; break; }\n}\n\n// --- City checkboxes: rows of  city | enabled  in the same Settings tab ---\n// Multi-select by design: tick as many cities as you want.\nconst selected = [];\nconst allCities = [];\nlet includeUnknown = false;\nfor (const j of rows) {\n  const keys = Object.keys(j).filter(k => k !== 'row_number' && k !== 'error');\n  const cityKey = keys.find(k => ['city', 'cities', 'cityfilter', 'location'].includes(norm(k)));\n  const enabledKey = keys.find(k => ['enabled', 'enable', 'selected', 'active', 'apply', 'tick', 'include']\n    .includes(norm(k)));\n  if (!cityKey) continue;\n  const city = String(j[cityKey] ?? '').trim();\n  if (!city) continue;\n\n  // special control row: include_unknown_city | TRUE\n  if (norm(city) === 'includeunknowncity') {\n    includeUnknown = enabledKey ? isTicked(j[enabledKey]) : false;\n    continue;\n  }\n  allCities.push(city);\n  // If there is no `enabled` column at all, listing a city means it is selected.\n  if (!enabledKey || isTicked(j[enabledKey])) selected.push(city);\n}\n\n// --- Time window in Asia/Kolkata (independent of server timezone) ---\nconst parts = new Intl.DateTimeFormat('en-GB', {\n  timeZone: cfg.timezone, hour: '2-digit', minute: '2-digit', hour12: false,\n}).formatToParts(new Date());\nconst hour = parseInt(parts.find(p => p.type === 'hour').value, 10);\nconst minute = parseInt(parts.find(p => p.type === 'minute').value, 10);\nconst minutesNow = hour * 60 + minute;\nconst withinWindow = minutesNow >= Number(cfg.window_start_hour) * 60\n                  && minutesNow < Number(cfg.window_end_hour) * 60;\n\nconst proceed = sw === 'ON' && withinWindow && selected.length > 0;\nconst reason = sw !== 'ON'\n  ? `Master switch is ${sw || 'MISSING'} (Settings!A2 must be ON)`\n  : (!withinWindow ? `Outside send window (${cfg.window_start_hour}:00-${cfg.window_end_hour}:00 ${cfg.timezone})`\n    : (selected.length === 0 ? 'No city is ticked in Settings - nothing will be mailed' : 'OK'));\n\nreturn [{ json: {\n  proceed,\n  master_switch: sw || '(not found)',\n  ist_time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,\n  within_window: withinWindow,\n  reason,\n  selected_cities: selected,\n  known_cities: allCities,\n  include_unknown_city: includeUnknown,\n  city_filter_active: selected.length > 0,\n} }];"
+          "jsCode": "/*\n * Reads the Settings tab and produces the run-level gates:\n *   Gate 1 - Master switch: Settings!A2 must be \"ON\"\n *   Gate 2 - Send window: 10:00-18:00 Asia/Kolkata\n *   Plus   - the ticked city checkboxes (see \"Apply City Filter\")\n * Outside either gate the workflow exits cleanly via the \"Proceed?\" IF node.\n */\nconst cfg = $('Workflow Config').first().json;\nconst rows = $input.all().map(r => r.json || {});\n\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\nconst isTicked = v => ['true', 'yes', 'y', '1', 'x', 'on', 'checked', '✓', '✔', '☑', '✅']\n  .includes(String(v ?? '').replace(/️/g, '').trim().toLowerCase());\n\n// --- Master switch: first non-empty value under the master_switch column ---\nlet sw = '';\nfor (const j of rows) {\n  const keys = Object.keys(j).filter(k => k !== 'row_number' && k !== 'error');\n  if (!keys.length) continue;\n  const preferred = keys.find(k => /master|switch|on.?off/i.test(k));\n  const v = String(j[preferred || keys[0]] ?? '').trim().toUpperCase();\n  if (v) { sw = v; break; }\n}\n\n// --- City checkboxes: rows of  city | enabled  in the same Settings tab ---\n// Multi-select by design: tick as many cities as you want.\nconst selected = [];\nconst allCities = [];\nlet includeUnknown = false;\nfor (const j of rows) {\n  const keys = Object.keys(j).filter(k => k !== 'row_number' && k !== 'error');\n  const cityKey = keys.find(k => ['city', 'cities', 'cityfilter', 'location'].includes(norm(k)));\n  const enabledKey = keys.find(k => ['enabled', 'enable', 'selected', 'active', 'apply', 'tick', 'include']\n    .includes(norm(k)));\n  if (!cityKey) continue;\n  const city = String(j[cityKey] ?? '').trim();\n  if (!city) continue;\n\n  // special control row: include_unknown_city | TRUE\n  if (norm(city) === 'includeunknowncity') {\n    includeUnknown = enabledKey ? isTicked(j[enabledKey]) : false;\n    continue;\n  }\n  allCities.push(city);\n  // If there is no `enabled` column at all, listing a city means it is selected.\n  if (!enabledKey || isTicked(j[enabledKey])) selected.push(city);\n}\n\n// --- Time window in Asia/Kolkata (independent of server timezone) ---\nconst parts = new Intl.DateTimeFormat('en-GB', {\n  timeZone: cfg.timezone, hour: '2-digit', minute: '2-digit', hour12: false,\n}).formatToParts(new Date());\nconst hour = parseInt(parts.find(p => p.type === 'hour').value, 10);\nconst minute = parseInt(parts.find(p => p.type === 'minute').value, 10);\nconst minutesNow = hour * 60 + minute;\nconst withinWindow = minutesNow >= Number(cfg.window_start_hour) * 60\n                  && minutesNow < Number(cfg.window_end_hour) * 60;\n\n// --- Session: master switch ON starts a session of `session_minutes` (60). When it is used up\n//     (or the send window closes) the master switch is set to OFF automatically.\nconst sd = $getWorkflowStaticData('global');\nconst SESSION_MS = (Number(cfg.session_minutes) || 60) * 60000;\nconst now = Date.now();\nconst sessionOver = sw === 'ON' && !!sd.session_started_at\n  && (now - sd.session_started_at >= SESSION_MS || !withinWindow);\nif (sw !== 'ON' || selected.length === 0) delete sd.session_started_at;   // no session while OFF\nconst canRun = sw === 'ON' && withinWindow && selected.length > 0 && !sessionOver;\n// Another run still alive? (heartbeat refreshed for every contact; stale after 15 min = crashed run)\nconst busy = canRun && !!sd.heartbeat && (now - sd.heartbeat < 15 * 60000);\nconst proceed = canRun && !busy;\nif (proceed) {\n  if (!sd.session_started_at) sd.session_started_at = now;\n  sd.heartbeat = now;\n}\nconst reason = sw !== 'ON'\n  ? `Master switch is ${sw || 'MISSING'} (Settings!A2 must be ON)`\n  : sessionOver ? `Session finished (${Math.round(SESSION_MS / 60000)} min or send window over) - master switch is being set to OFF`\n  : (!withinWindow ? `Outside send window (${cfg.window_start_hour}:00-${cfg.window_end_hour}:00 ${cfg.timezone})`\n    : (selected.length === 0 ? 'No city is ticked in Settings - nothing will be mailed'\n      : (busy ? 'Another run is still in progress' : 'OK')));\n\nreturn [{ json: {\n  proceed,\n  session_over: sessionOver,\n  master_switch: sw || '(not found)',\n  ist_time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,\n  within_window: withinWindow,\n  reason,\n  selected_cities: selected,\n  known_cities: allCities,\n  include_unknown_city: includeUnknown,\n  city_filter_active: selected.length > 0,\n} }];"
         },
         "id": "c1ec89e9-3191-459c-8a33-ec06c7ef3ff0",
         "name": "Check Gates: Switch + Time Window",
@@ -280,7 +289,10 @@
             "id": "Z0yZa2VElxJJ9Bkg",
             "name": "Google Sheets account"
           }
-        }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000
       },
       {
         "parameters": {
@@ -324,7 +336,10 @@
             "name": "Google Sheets account"
           }
         },
-        "onError": "continueRegularOutput"
+        "onError": "continueRegularOutput",
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000
       },
       {
         "parameters": {
@@ -356,7 +371,10 @@
             "name": "Google Sheets account"
           }
         },
-        "onError": "continueRegularOutput"
+        "onError": "continueRegularOutput",
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000
       },
       {
         "parameters": {
@@ -399,7 +417,7 @@
       },
       {
         "parameters": {
-          "jsCode": "/*\n * End-of-run summary. Per-row outcomes are appended to the Log tab.\n */\nconst gates = $('Check Gates: Switch + Time Window').first().json;\nconst normalized = $('Normalize & Merge Dataset').all().length;\nconst decided = $('Pick Active Tab').all().map(i => i.json);\nconst counts = {};\nfor (const d of decided) counts[d.action] = (counts[d.action] || 0) + 1;\n\nreturn [{ json: {\n  finished_at: new Date().toISOString(),\n  city_filter_active: gates.city_filter_active === true,\n  selected_cities: gates.selected_cities || [],\n  active_tab: (decided[0] || {}).active_tab || null,\n  contacts_after_city_filter: decided.length,\n  contacts_excluded_by_city: normalized - decided.length,\n  contacts_processed: decided.length,\n  planned_actions: counts,\n  note: 'Per-row outcomes are in the Log tab of the spreadsheet.',\n} }];"
+          "jsCode": "/*\n * End-of-run summary. Per-row outcomes are appended to the Log tab.\n */\nconst gates = $('Check Gates: Switch + Time Window').first().json;\nconst normalized = $('Normalize & Merge Dataset').all().length;\nconst decided = $('Order Work By Tab').all().map(i => i.json);\nconst counts = {};\nfor (const d of decided) counts[d.action] = (counts[d.action] || 0) + 1;\n\nreturn [{ json: {\n  finished_at: new Date().toISOString(),\n  city_filter_active: gates.city_filter_active === true,\n  selected_cities: gates.selected_cities || [],\n  tabs_worked: [...new Set(decided.map(d => d.source_tab).filter(Boolean))],\n  contacts_after_city_filter: decided.length,\n  contacts_excluded_by_city: normalized - decided.length,\n  contacts_processed: decided.length,\n  planned_actions: counts,\n  note: 'Per-row outcomes are in the Log tab of the spreadsheet.',\n} }];"
         },
         "id": "889693fe-6ac1-4b86-9d57-b7e39d261d7f",
         "name": "Run Summary",
@@ -785,7 +803,7 @@
       },
       {
         "parameters": {
-          "jsCode": "/*\n * A send failed. Classify the error:\n *  - invalid / unknown / unavailable recipient -> status \"Mail Not Found\" (never retried)\n *  - anything else                             -> status \"Error\" (never retried automatically;\n *    clear the status cell in the Tracker tab to re-enable the row)\n */\nconst cfg = $('Workflow Config').first().json;\nconst c = $('Generate Personalized Email').first().json;\nconst errJson = $input.first().json || {};\nconst msg = String(\n  (errJson.error && errJson.error.message) || errJson.error || errJson.message || 'Unknown send error'\n);\nconst NOT_FOUND_RE = /invalid (to|recipient|address)|address (not found|could ?n.t be found)|recipient address|mailbox (unavailable|not found|does not exist|full)|user unknown|no ?such ?user|domain not found|550|553|invalid to header/i;\nconst permanent = NOT_FOUND_RE.test(msg);\n\nreturn [{ json: {\n  ...c,\n  status: permanent ? 'Mail Not Found' : 'Error',\n  next_mail_date: '',\n  notes: [c.notes, `[${new Date().toISOString()}] send failed: ${msg}`.slice(0, 300)]\n    .filter(Boolean).join(' | '),\n  log_timestamp: new Date().toLocaleString('en-IN', { timeZone: cfg.timezone }),\n  log_mail_number: (Number(c.mail_count) || 0) + 1,\n  log_result: (permanent ? 'Mail Not Found: ' : 'Error: ') + msg.slice(0, 200),\n  log_thread_id: c.gmail_thread_id || '',\n  log_duration_ms: Date.now() - Date.parse(cfg.run_started_at),\n} }];"
+          "jsCode": "/*\n * A send failed. Classify the error:\n *  - invalid / unknown / unavailable recipient -> status \"Mail Not Found\" (never retried)\n *  - anything else                             -> status \"Error\" (never retried automatically;\n *    clear the status cell in the Tracker tab to re-enable the row)\n */\nconst cfg = $('Workflow Config').first().json;\nconst c = $('Generate Personalized Email').first().json;\nconst errJson = $input.first().json || {};\nconst msg = String(\n  (errJson.error && errJson.error.message) || errJson.error || errJson.message || 'Unknown send error'\n);\nconst NOT_FOUND_RE = /invalid (to|recipient|address)|address (not found|could ?n.t be found)|recipient address|mailbox (unavailable|not found|does not exist|full)|user unknown|no ?such ?user|domain not found|550|553|invalid to header/i;\nconst QUOTA_RE = /quota|rate.?limit|limit exceeded|too many|sending limit|userRateLimit|dailyLimit|429/i;\nconst quota = QUOTA_RE.test(msg);\nconst permanent = !quota && NOT_FOUND_RE.test(msg);\nif (quota) {\n  // Gmail limit hit: pause sending for 3 hours (checked in \"Check Run Budget\"); contact stays pending\n  $getWorkflowStaticData('global').quota_blocked_until = Date.now() + 3 * 3600 * 1000;\n}\n\nreturn [{ json: {\n  ...c,\n  status: quota ? (c.status || 'Pending') : (permanent ? 'Mail Not Found' : 'Error'),\n  next_mail_date: quota ? (c.next_mail_date || '') : '',\n  notes: [c.notes, `[${new Date().toISOString()}] send failed: ${msg}`.slice(0, 300)]\n    .filter(Boolean).join(' | '),\n  log_timestamp: new Date().toLocaleString('en-IN', { timeZone: cfg.timezone }),\n  log_mail_number: (Number(c.mail_count) || 0) + 1,\n  log_result: (quota ? 'Gmail limit (will retry later): ' : permanent ? 'Mail Not Found: ' : 'Error: ') + msg.slice(0, 200),\n  log_thread_id: c.gmail_thread_id || '',\n  log_duration_ms: Date.now() - Date.parse(cfg.run_started_at),\n} }];"
         },
         "id": "6963fd42-11f6-4b03-a0e5-3dd45c62003f",
         "name": "Classify Send Error",
@@ -1098,7 +1116,10 @@
             "name": "Google Sheets account"
           }
         },
-        "onError": "continueRegularOutput"
+        "onError": "continueRegularOutput",
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000
       },
       {
         "parameters": {
@@ -1719,30 +1740,109 @@
       },
       {
         "parameters": {
-          "jsCode": "/*\n * Pick Active Tab\n * Work through ONE sheet tab at a time, in tab order.\n *\n * The active tab is the first tab (left to right) that still has work to do:\n *   - a contact whose mail is due now (action = send), or\n *   - a contact that must be closed (action = close).\n * Tabs where every contact is waiting for its next follow-up date, or is\n * finished (replied / invalid / error ...), are passed over.\n *\n * So when a tab's mails are all done, the next run automatically moves on to\n * the next tab. No need to hide tabs by hand any more.\n * If the active tab later gets a follow-up that is due, that tab is picked first again.\n */\nconst tabs = $('Select Raw Data Tabs').all().map(i => i.json.sheetTitle);\nconst items = $input.all();\n\nconst hasWork = t => items.some(i =>\n  i.json.source_tab === t && (i.json.action === 'send' || i.json.action === 'close'));\n\nconst withWork = tabs.filter(hasWork);\nconst active = withWork[0];\n\nconsole.log(JSON.stringify({\n  tab_order: tabs,\n  tabs_with_pending_work: withWork,\n  active_tab: active || null,\n}));\n\nif (!active) return [];   // nothing to send anywhere: run ends cleanly\n\nreturn items\n  .filter(i => i.json.source_tab === active)\n  .map(i => ({ json: { ...i.json, active_tab: active, tabs_with_pending_work: withWork.length } }));\n"
+          "jsCode": "/*\n * Order Work By Tab\n * Keeps only the contacts that need action now (send / close) and puts them in tab order, so the\n * run finishes every mail of one sheet tab and then moves on to the next tab by itself.\n * If there is nothing to do, a single placeholder item is returned so the run still ends cleanly.\n */\nconst tabs = $('Select Raw Data Tabs').all().map(i => i.json.sheetTitle);\nconst order = t => { const k = tabs.indexOf(t); return k < 0 ? tabs.length : k; };\nconst isWork = i => i.json.action === 'send' || i.json.action === 'close';\n\nconst work = $input.all()\n  .map((it, idx) => ({ it, idx }))\n  .filter(x => isWork(x.it))\n  .sort((a, b) => order(a.it.json.source_tab) - order(b.it.json.source_tab) || a.idx - b.idx)\n  .map(x => x.it);\n\nconst perTab = {};\nfor (const i of work) perTab[i.json.source_tab] = (perTab[i.json.source_tab] || 0) + 1;\nconsole.log(JSON.stringify({ tab_order: tabs, work_per_tab: perTab }));\n\nif (!work.length) {\n  return [{ json: { action: 'skip', sentinel: true, source_tab: '', action_reason: 'Nothing to send right now' } }];\n}\nreturn work.map(i => ({ json: { ...i.json } }));\n"
         },
         "id": "3e7032ec-f79c-4415-98ab-125a0aead2ee",
-        "name": "Pick Active Tab",
+        "name": "Order Work By Tab",
         "type": "n8n-nodes-base.code",
         "typeVersion": 2,
         "position": [
           -1380,
           720
         ]
+      },
+      {
+        "parameters": {
+          "jsCode": "/*\n * Check Run Budget\n * Runs for the whole session (Workflow Config > session_minutes = 60, counted from when the session\n * started) and sends as many mails as it can. When the time is up, the remaining contacts are skipped\n * (untouched in the sheet). Sending also stops when the send window ends or Gmail reports a quota limit\n * (paused for 3 hours, see \"Classify Send Error\"). Every contact also refreshes the heartbeat that stops\n * a second scheduled run from starting while this one is working.\n */\nconst cfg = $('Workflow Config').first().json;\nconst sd = $getWorkflowStaticData('global');\nconst sessionMs = (Number(cfg.session_minutes) || 60) * 60000;\nconst startedAt = Number(sd.session_started_at) || Date.parse(cfg.run_started_at);\nconst elapsed = Date.now() - startedAt;\nsd.heartbeat = Date.now();\n\nconst hourIST = parseInt(new Intl.DateTimeFormat('en-GB', {\n  timeZone: cfg.timezone, hour: '2-digit', hour12: false,\n}).format(new Date()), 10);\nconst windowOver = hourIST >= Number(cfg.window_end_hour) || hourIST < Number(cfg.window_start_hour);\nconst quotaPaused = Number(sd.quota_blocked_until || 0) > Date.now();\n\nconst reason = elapsed >= sessionMs ? 'Session time used up'\n  : windowOver ? 'Send window ended'\n  : quotaPaused ? 'Gmail sending limit reached - paused, will resume automatically'\n  : '';\n\nreturn $input.all().map(i => {\n  const j = { ...i.json };\n  if (reason && (j.action === 'send' || j.action === 'close')) {\n    j.action = 'skip';\n    j.action_reason = reason;\n  }\n  return { json: j };\n});\n"
+        },
+        "id": "306075a7-26a3-4061-aa5c-1a2698ff60de",
+        "name": "Check Run Budget",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -1468,
+          864
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "loose",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "571a5e51-415f-47b3-888f-6dc70902f6fc",
+                "leftValue": "={{ $json.session_over === true }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "43a94f6e-0571-4d7d-864d-cfffbb651be8",
+        "name": "Session Over?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          -3120,
+          1008
+        ]
+      },
+      {
+        "parameters": {
+          "method": "PUT",
+          "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.spreadsheet_id }}/values/{{ encodeURIComponent($('Workflow Config').first().json.settings_tab + '!A2') }}?valueInputOption=RAW",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "googleSheetsOAuth2Api",
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "={\"values\": [[\"OFF\"]]}",
+          "options": {}
+        },
+        "id": "d12bd3fe-6527-4036-9639-f8405fc8d275",
+        "name": "Turn Master Switch OFF",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          -2880,
+          1168
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "Z0yZa2VElxJJ9Bkg",
+            "name": "Google Sheets account"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000
+      },
+      {
+        "parameters": {
+          "jsCode": "// Session finished and the master switch is now OFF: forget the session so the next ON starts a fresh one.\nconst sd = $getWorkflowStaticData('global');\ndelete sd.session_started_at;\ndelete sd.heartbeat;\nreturn [{ json: { master_switch: 'OFF', note: 'Session finished - master switch set to OFF automatically' } }];"
+        },
+        "id": "44d5fbdd-900e-4b7f-b37c-750d0bb954fd",
+        "name": "Reset Session",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -2640,
+          1168
+        ]
       }
     ],
     "connections": {
-      "Schedule Trigger (Every 30 min)": {
-        "main": [
-          [
-            {
-              "node": "Workflow Config",
-              "type": "main",
-              "index": 0
-            }
-          ]
-        ]
-      },
       "Workflow Config": {
         "main": [
           [
@@ -1787,7 +1887,7 @@
           ],
           [
             {
-              "node": "Halt (OFF or Outside 10-18 IST)",
+              "node": "Session Over?",
               "type": "main",
               "index": 0
             }
@@ -1853,7 +1953,7 @@
         "main": [
           [
             {
-              "node": "Pick Active Tab",
+              "node": "Order Work By Tab",
               "type": "main",
               "index": 0
             }
@@ -1871,7 +1971,7 @@
           ],
           [
             {
-              "node": "Route Action",
+              "node": "Check Run Budget",
               "type": "main",
               "index": 0
             }
@@ -2252,11 +2352,62 @@
           ]
         ]
       },
-      "Pick Active Tab": {
+      "Check Run Budget": {
+        "main": [
+          [
+            {
+              "node": "Route Action",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Order Work By Tab": {
         "main": [
           [
             {
               "node": "Loop Over Contacts",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Session Over?": {
+        "main": [
+          [
+            {
+              "node": "Turn Master Switch OFF",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Halt (OFF or Outside 10-18 IST)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Turn Master Switch OFF": {
+        "main": [
+          [
+            {
+              "node": "Reset Session",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Schedule Trigger (Every 5 min)": {
+        "main": [
+          [
+            {
+              "node": "Workflow Config",
               "type": "main",
               "index": 0
             }
