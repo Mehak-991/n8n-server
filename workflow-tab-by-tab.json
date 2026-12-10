@@ -14,13 +14,13 @@
             "interval": [
               {
                 "field": "minutes",
-                "minutesInterval": 5
+                "minutesInterval": 15
               }
             ]
           }
         },
         "id": "a4278cf8-3af2-4ecf-92c2-5d182de6ef8e",
-        "name": "Schedule Trigger (Every 5 min)",
+        "name": "Schedule Trigger (Every 15 min)",
         "type": "n8n-nodes-base.scheduleTrigger",
         "typeVersion": 1.2,
         "position": [
@@ -59,7 +59,7 @@
               {
                 "id": "a05",
                 "name": "excluded_tabs",
-                "value": "Settings,Tracker,Log,Invalid Contacts",
+                "value": "Settings,Tracker,Log,Invalid Contacts,HR sheet 1,HR sheet 2",
                 "type": "string"
               },
               {
@@ -208,12 +208,12 @@
         },
         "onError": "continueRegularOutput",
         "retryOnFail": true,
-        "maxTries": 3,
-        "waitBetweenTries": 3000
+        "maxTries": 5,
+        "waitBetweenTries": 5000
       },
       {
         "parameters": {
-          "jsCode": "/*\n * Reads the Settings tab and produces the run-level gates:\n *   Gate 1 - Master switch: Settings!A2 must be \"ON\"\n *   Gate 2 - Send window: 10:00-18:00 Asia/Kolkata\n *   Plus   - the ticked city checkboxes (see \"Apply City Filter\")\n * Outside either gate the workflow exits cleanly via the \"Proceed?\" IF node.\n */\nconst cfg = $('Workflow Config').first().json;\nconst rows = $input.all().map(r => r.json || {});\n\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\nconst isTicked = v => ['true', 'yes', 'y', '1', 'x', 'on', 'checked', '✓', '✔', '☑', '✅']\n  .includes(String(v ?? '').replace(/️/g, '').trim().toLowerCase());\n\n// --- Master switch: first non-empty value under the master_switch column ---\nlet sw = '';\nfor (const j of rows) {\n  const keys = Object.keys(j).filter(k => k !== 'row_number' && k !== 'error');\n  if (!keys.length) continue;\n  const preferred = keys.find(k => /master|switch|on.?off/i.test(k));\n  const v = String(j[preferred || keys[0]] ?? '').trim().toUpperCase();\n  if (v) { sw = v; break; }\n}\n\n// --- City checkboxes: rows of  city | enabled  in the same Settings tab ---\n// Multi-select by design: tick as many cities as you want.\nconst selected = [];\nconst allCities = [];\nlet includeUnknown = false;\nfor (const j of rows) {\n  const keys = Object.keys(j).filter(k => k !== 'row_number' && k !== 'error');\n  const cityKey = keys.find(k => ['city', 'cities', 'cityfilter', 'location'].includes(norm(k)));\n  const enabledKey = keys.find(k => ['enabled', 'enable', 'selected', 'active', 'apply', 'tick', 'include']\n    .includes(norm(k)));\n  if (!cityKey) continue;\n  const city = String(j[cityKey] ?? '').trim();\n  if (!city) continue;\n\n  // special control row: include_unknown_city | TRUE\n  if (norm(city) === 'includeunknowncity') {\n    includeUnknown = enabledKey ? isTicked(j[enabledKey]) : false;\n    continue;\n  }\n  allCities.push(city);\n  // If there is no `enabled` column at all, listing a city means it is selected.\n  if (!enabledKey || isTicked(j[enabledKey])) selected.push(city);\n}\n\n// --- Time window in Asia/Kolkata (independent of server timezone) ---\nconst parts = new Intl.DateTimeFormat('en-GB', {\n  timeZone: cfg.timezone, hour: '2-digit', minute: '2-digit', hour12: false,\n}).formatToParts(new Date());\nconst hour = parseInt(parts.find(p => p.type === 'hour').value, 10);\nconst minute = parseInt(parts.find(p => p.type === 'minute').value, 10);\nconst minutesNow = hour * 60 + minute;\nconst withinWindow = minutesNow >= Number(cfg.window_start_hour) * 60\n                  && minutesNow < Number(cfg.window_end_hour) * 60;\n\n// --- Session: master switch ON starts a session of `session_minutes` (60). When it is used up\n//     (or the send window closes) the master switch is set to OFF automatically.\nconst sd = $getWorkflowStaticData('global');\nconst SESSION_MS = (Number(cfg.session_minutes) || 60) * 60000;\nconst now = Date.now();\nconst sessionOver = sw === 'ON' && !!sd.session_started_at\n  && (now - sd.session_started_at >= SESSION_MS || !withinWindow);\nif (sw !== 'ON' || selected.length === 0) delete sd.session_started_at;   // no session while OFF\nconst canRun = sw === 'ON' && withinWindow && selected.length > 0 && !sessionOver;\n// Another run still alive? (heartbeat refreshed for every contact; stale after 15 min = crashed run)\nconst busy = canRun && !!sd.heartbeat && (now - sd.heartbeat < 15 * 60000);\nconst proceed = canRun && !busy;\nif (proceed) {\n  if (!sd.session_started_at) sd.session_started_at = now;\n  sd.heartbeat = now;\n}\nconst reason = sw !== 'ON'\n  ? `Master switch is ${sw || 'MISSING'} (Settings!A2 must be ON)`\n  : sessionOver ? `Session finished (${Math.round(SESSION_MS / 60000)} min or send window over) - master switch is being set to OFF`\n  : (!withinWindow ? `Outside send window (${cfg.window_start_hour}:00-${cfg.window_end_hour}:00 ${cfg.timezone})`\n    : (selected.length === 0 ? 'No city is ticked in Settings - nothing will be mailed'\n      : (busy ? 'Another run is still in progress' : 'OK')));\n\nreturn [{ json: {\n  proceed,\n  session_over: sessionOver,\n  master_switch: sw || '(not found)',\n  ist_time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,\n  within_window: withinWindow,\n  reason,\n  selected_cities: selected,\n  known_cities: allCities,\n  include_unknown_city: includeUnknown,\n  city_filter_active: selected.length > 0,\n} }];"
+          "jsCode": "/*\n * Reads the Settings tab and produces the run-level gates:\n *   Gate 1 - Master switch: Settings!A2 must be \"ON\"\n *   Gate 2 - Send window: 10:00-18:00 Asia/Kolkata\n *   Plus   - the ticked city checkboxes (see \"Apply City Filter\")\n * Outside either gate the workflow exits cleanly via the \"Proceed?\" IF node.\n */\nconst cfg = $('Workflow Config').first().json;\nconst rows = $input.all().map(r => r.json || {});\n\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\nconst isTicked = v => ['true', 'yes', 'y', '1', 'x', 'on', 'checked', '✓', '✔', '☑', '✅']\n  .includes(String(v ?? '').replace(/️/g, '').trim().toLowerCase());\n\n// --- Master switch: first non-empty value under the master_switch column ---\nlet sw = '';\nlet swRaw = '';\nfor (const j of rows) {\n  const keys = Object.keys(j).filter(k => k !== 'row_number' && k !== 'error');\n  if (!keys.length) continue;\n  const preferred = keys.find(k => /master|switch|on.?off/i.test(k));\n  const raw = String(j[preferred || keys[0]] ?? '').trim();\n  if (raw) { swRaw = raw; sw = raw.toUpperCase(); break; }\n}\n\n// --- City checkboxes: rows of  city | enabled  in the same Settings tab ---\n// Multi-select by design: tick as many cities as you want.\nconst selected = [];\nconst allCities = [];\nlet includeUnknown = false;\nfor (const j of rows) {\n  const keys = Object.keys(j).filter(k => k !== 'row_number' && k !== 'error');\n  const cityKey = keys.find(k => ['city', 'cities', 'cityfilter', 'location'].includes(norm(k)));\n  const enabledKey = keys.find(k => ['enabled', 'enable', 'selected', 'active', 'apply', 'tick', 'include']\n    .includes(norm(k)));\n  if (!cityKey) continue;\n  const city = String(j[cityKey] ?? '').trim();\n  if (!city) continue;\n\n  // special control row: include_unknown_city | TRUE\n  if (norm(city) === 'includeunknowncity') {\n    includeUnknown = enabledKey ? isTicked(j[enabledKey]) : false;\n    continue;\n  }\n  allCities.push(city);\n  // If there is no `enabled` column at all, listing a city means it is selected.\n  if (!enabledKey || isTicked(j[enabledKey])) selected.push(city);\n}\n\n// --- Time window in Asia/Kolkata (independent of server timezone) ---\nconst parts = new Intl.DateTimeFormat('en-GB', {\n  timeZone: cfg.timezone, hour: '2-digit', minute: '2-digit', hour12: false,\n}).formatToParts(new Date());\nconst hour = parseInt(parts.find(p => p.type === 'hour').value, 10);\nconst minute = parseInt(parts.find(p => p.type === 'minute').value, 10);\nconst minutesNow = hour * 60 + minute;\nconst withinWindow = minutesNow >= Number(cfg.window_start_hour) * 60\n                  && minutesNow < Number(cfg.window_end_hour) * 60;\n\n// --- Master switch has three states: ON (start a session), \"RUNNING <time>\" (a run is working,\n//     written by the workflow itself) and OFF (written automatically when the session ends).\nconst RUN_STALE_MS = 75 * 60000;\nconst isRunning = sw.startsWith('RUNNING');\nconst sinceText = isRunning ? swRaw.slice(7).trim() : '';\nconst since = Date.parse(sinceText);\nconst staleRun = isRunning && (!Number.isFinite(since) || Date.now() - since > RUN_STALE_MS);\nconst proceed = sw === 'ON' && withinWindow && selected.length > 0;\nconst reason = isRunning\n  ? (staleRun ? 'A previous run never finished - master switch is being reset to OFF'\n              : `A run is already working (since ${sinceText}) - not starting another`)\n  : sw !== 'ON'\n    ? `Master switch is ${sw || 'MISSING'} (Settings!A2 must be ON)`\n    : (!withinWindow ? `Outside send window (${cfg.window_start_hour}:00-${cfg.window_end_hour}:00 ${cfg.timezone})`\n      : (selected.length === 0 ? 'No city is ticked in Settings - nothing will be mailed' : 'OK'));\n\nreturn [{ json: {\n  proceed,\n  session_over: staleRun,\n  master_switch: sw || '(not found)',\n  ist_time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,\n  within_window: withinWindow,\n  reason,\n  selected_cities: selected,\n  known_cities: allCities,\n  include_unknown_city: includeUnknown,\n  city_filter_active: selected.length > 0,\n} }];"
         },
         "id": "c1ec89e9-3191-459c-8a33-ec06c7ef3ff0",
         "name": "Check Gates: Switch + Time Window",
@@ -271,7 +271,7 @@
       },
       {
         "parameters": {
-          "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.spreadsheet_id }}?fields=sheets(properties(title,sheetId))",
+          "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.spreadsheet_id }}?fields=sheets(properties(title,sheetId,hidden))",
           "authentication": "predefinedCredentialType",
           "nodeCredentialType": "googleSheetsOAuth2Api",
           "options": {}
@@ -291,8 +291,8 @@
           }
         },
         "retryOnFail": true,
-        "maxTries": 3,
-        "waitBetweenTries": 3000
+        "maxTries": 5,
+        "waitBetweenTries": 5000
       },
       {
         "parameters": {
@@ -338,8 +338,8 @@
         },
         "onError": "continueRegularOutput",
         "retryOnFail": true,
-        "maxTries": 3,
-        "waitBetweenTries": 3000
+        "maxTries": 5,
+        "waitBetweenTries": 5000
       },
       {
         "parameters": {
@@ -373,12 +373,12 @@
         },
         "onError": "continueRegularOutput",
         "retryOnFail": true,
-        "maxTries": 3,
-        "waitBetweenTries": 3000
+        "maxTries": 5,
+        "waitBetweenTries": 5000
       },
       {
         "parameters": {
-          "jsCode": "/*\n * Normalizes messy rows from every raw tab into one consistent structure,\n * then overlays saved outreach state from the Tracker tab (matched by email).\n *  - Headers are matched case/space/underscore-insensitively against synonyms\n *  - Empty rows are dropped\n *  - Rows without a valid email address are dropped (per spec)\n *  - Missing optional fields are preserved and flagged in `data_flags`\n *  - Duplicate emails across tabs: first occurrence wins\n */\nconst FIELD_SYNONYMS = {\n  company: ['company', 'companyname', 'org', 'organisation', 'organization', 'employer', 'firm', 'startup'],\n  recruiter_name: ['recruitername', 'recruiter', 'name', 'contactname', 'contact', 'hrname', 'hr', 'person', 'pocname', 'poc', 'fullname', 'contactperson', 'hiringmanager'],\n  email: ['email', 'emailid', 'emailaddress', 'mail', 'mailid', 'contactemail', 'recruiteremail', 'workemail', 'hremail'],\n  job_role: ['jobrole', 'role', 'position', 'jobtitle', 'title', 'designation', 'profile', 'opening', 'vacancy', 'jobposition'],\n  linkedin: ['linkedin', 'linkedinurl', 'linkedinprofile', 'linkedinlink', 'li', 'profileurl'],\n  source: ['source', 'foundvia', 'platform', 'portal', 'via', 'jobboard', 'referral', 'sourcedfrom'],\n  status: ['status', 'outreachstatus', 'mailstatus', 'stage'],\n  mail_count: ['mailcount', 'mailssent', 'emailssent', 'mailno', 'followupcount', 'emailcount', 'count'],\n  last_mail_date: ['lastmaildate', 'lastmail', 'lastsent', 'lastemaildate', 'lastcontacted', 'lastsentdate'],\n  next_mail_date: ['nextmaildate', 'nextmail', 'nextfollowup', 'nextsend', 'followupdate', 'nextsenddate'],\n  reply_status: ['replystatus', 'reply', 'replied', 'response', 'responsestatus'],\n  gmail_thread_id: ['gmailthreadid', 'threadid', 'thread', 'gmailthread'],\n  notes: ['notes', 'note', 'remarks', 'comments', 'comment', 'extra'],\n  city: ['city', 'location', 'joblocation', 'worklocation', 'baselocation', 'place', 'region',\n         'office', 'officelocation', 'hq', 'headquarters', 'basedin', 'area', 'geo', 'citytown'],\n};\nconst TRACKING_FIELDS = ['status', 'mail_count', 'last_mail_date', 'next_mail_date', 'reply_status', 'gmail_thread_id', 'notes'];\nconst OPTIONAL_INFO_FIELDS = ['company', 'recruiter_name', 'job_role', 'linkedin', 'source', 'city'];\nconst EMAIL_RE = /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$/;\n// A cell may hold several addresses (\"a@x.com, b@y.com,\") or stray commas/brackets.\n// Split on separators, strip junk, keep only valid, de-duplicated addresses.\nconst extractEmails = text => {\n  const found = [];\n  for (let t of String(text || '').split(/[\\s,;<>()\\[\\]\"]+/)) {\n    t = t.replace(/^mailto:/i, '').replace(/[.:]+$/, '').toLowerCase();\n    if (EMAIL_RE.test(t) && !found.includes(t)) found.push(t);\n  }\n  return found;\n};\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// --- Tracker rows (canonical outreach state), keyed by email ---\nconst tracker = {};\nfor (const t of $('Read Tracker State').all()) {\n  const j = t.json || {};\n  const em = String(j.email || '').trim().toLowerCase();\n  if (EMAIL_RE.test(em)) tracker[em] = j;\n}\n\n// --- Raw rows from all tabs ---\nconst tabItems = $('Select Raw Data Tabs').all();\nconst rawItems = $('Read Rows From All Tabs').all();\nconst out = [];\nconst seen = new Set();\n\nfor (const it of rawItems) {\n  const raw = it.json || {};\n  if (raw.error) continue; // a tab failed to read; its error item is skipped, run continues\n\n  // Resolve which tab this row came from (paired item -> tab list)\n  let idx = 0;\n  const p = it.pairedItem;\n  if (typeof p === 'number') idx = p;\n  else if (p && typeof p.item === 'number') idx = p.item;\n  const sourceTab = (tabItems[idx] && tabItems[idx].json.sheetTitle) || 'unknown';\n\n  const rawKeys = Object.keys(raw).filter(k => k !== 'row_number');\n\n  // Drop fully empty rows\n  const hasAnyValue = rawKeys.some(k => raw[k] !== null && raw[k] !== undefined && String(raw[k]).trim() !== '');\n  if (!hasAnyValue) continue;\n\n  // Map raw headers -> canonical fields\n  const byNorm = {};\n  for (const k of rawKeys) { const nk = norm(k); if (!(nk in byNorm)) byNorm[nk] = k; }\n  const used = new Set();\n  const row = {};\n  for (const [field, synonyms] of Object.entries(FIELD_SYNONYMS)) {\n    let val = '';\n    for (const syn of synonyms) {\n      const rk = byNorm[syn];\n      if (rk !== undefined && !used.has(rk)) {\n        const v = raw[rk];\n        if (v !== null && v !== undefined && String(v).trim() !== '') {\n          val = String(v).trim();\n          used.add(rk);\n          break;\n        }\n      }\n    }\n    row[field] = val;\n  }\n\n  // Drop rows with missing/invalid email addresses (per spec).\n  // One cell with several addresses becomes one contact per address.\n  const addrs = extractEmails(row.email);\n  if (addrs.length === 0) continue;\n  const multi = addrs.length > 1;\n  const baseRow = row;\n  for (const addr of addrs) {\n  const row = { ...baseRow };\n  row.email = addr;\n\n  // Dedupe across tabs\n  if (seen.has(row.email)) continue;\n  seen.add(row.email);\n\n  // Overlay Tracker state - Tracker is the source of truth for outreach state\n  const saved = tracker[row.email];\n  if (saved) {\n    for (const f of TRACKING_FIELDS) {\n      const v = saved[f];\n      if (v !== null && v !== undefined && String(v).trim() !== '') row[f] = String(v).trim();\n    }\n  }\n\n  // Defaults + flags: missing fields never break the row, they are just marked\n  const flags = [];\n  for (const f of OPTIONAL_INFO_FIELDS) if (!row[f]) flags.push('missing:' + f);\n  if (!row.status) row.status = 'Pending';\n  if (!row.reply_status) row.reply_status = 'No Reply';\n  const mc = parseInt(row.mail_count, 10);\n  row.mail_count = Number.isFinite(mc) && mc >= 0 ? mc : 0;\n  row.source_tab = sourceTab;\n  row.source_row = (raw.row_number !== undefined && raw.row_number !== null) ? raw.row_number : '';\n  // Shared multi-address row: never delete it from the source tab if one address bounces\n  if (multi) row.source_row = '';\n  row.data_flags = flags.join(', ');\n\n  out.push({ json: row });\n  }\n}\n\nreturn out;"
+          "jsCode": "/*\n * Normalizes messy rows from every raw tab into one consistent structure,\n * then overlays saved outreach state from the Tracker tab (matched by email).\n *  - Headers are matched case/space/underscore-insensitively against synonyms\n *  - Empty rows are dropped\n *  - Rows without a valid email address are dropped (per spec)\n *  - Missing optional fields are preserved and flagged in `data_flags`\n *  - Duplicate emails across tabs: first occurrence wins\n */\nconst FIELD_SYNONYMS = {\n  company: ['company', 'companyname', 'org', 'organisation', 'organization', 'employer', 'firm', 'startup'],\n  recruiter_name: ['recruitername', 'recruiter', 'name', 'contactname', 'contact', 'hrname', 'hr', 'person', 'pocname', 'poc', 'fullname', 'contactperson', 'hiringmanager'],\n  email: ['email', 'emailid', 'emailaddress', 'mail', 'mailid', 'contactemail', 'recruiteremail', 'workemail', 'hremail'],\n  job_role: ['jobrole', 'role', 'position', 'jobtitle', 'title', 'designation', 'profile', 'opening', 'vacancy', 'jobposition'],\n  linkedin: ['linkedin', 'linkedinurl', 'linkedinprofile', 'linkedinlink', 'li', 'profileurl'],\n  source: ['source', 'foundvia', 'platform', 'portal', 'via', 'jobboard', 'referral', 'sourcedfrom'],\n  status: ['status', 'outreachstatus', 'mailstatus', 'stage'],\n  mail_count: ['mailcount', 'mailssent', 'emailssent', 'mailno', 'followupcount', 'emailcount', 'count'],\n  last_mail_date: ['lastmaildate', 'lastmail', 'lastsent', 'lastemaildate', 'lastcontacted', 'lastsentdate'],\n  next_mail_date: ['nextmaildate', 'nextmail', 'nextfollowup', 'nextsend', 'followupdate', 'nextsenddate'],\n  reply_status: ['replystatus', 'reply', 'replied', 'response', 'responsestatus'],\n  gmail_thread_id: ['gmailthreadid', 'threadid', 'thread', 'gmailthread'],\n  notes: ['notes', 'note', 'remarks', 'comments', 'comment', 'extra'],\n  city: ['city', 'location', 'joblocation', 'worklocation', 'baselocation', 'place', 'region',\n         'office', 'officelocation', 'hq', 'headquarters', 'basedin', 'area', 'geo', 'citytown'],\n};\nconst TRACKING_FIELDS = ['status', 'mail_count', 'last_mail_date', 'next_mail_date', 'reply_status', 'gmail_thread_id', 'notes'];\nconst OPTIONAL_INFO_FIELDS = ['company', 'recruiter_name', 'job_role', 'linkedin', 'source', 'city'];\nconst EMAIL_RE = /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$/;\n// A cell may hold several addresses (\"a@x.com, b@y.com,\") or stray commas/brackets.\n// Split on separators, strip junk, keep only valid, de-duplicated addresses.\nconst extractEmails = text => {\n  const found = [];\n  for (let t of String(text || '').split(/[\\s,;<>()\\[\\]\"]+/)) {\n    t = t.replace(/^mailto:/i, '').replace(/[.:]+$/, '').toLowerCase();\n    if (EMAIL_RE.test(t) && !found.includes(t)) found.push(t);\n  }\n  return found;\n};\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// --- Safety: stop loudly if the sheets could not be read (flaky network) instead of carrying on\n//     with an empty list, which would either send nothing or re-mail people already contacted.\nconst trackerRead = $('Read Tracker State').all();\nconst trackerErr = trackerRead.find(t => t.json && t.json.error);\nif (trackerErr) throw new Error('Tracker tab could not be read, stopping so nobody is mailed twice: ' + String(trackerErr.json.error).slice(0, 200));\nconst rawRead = $('Read Rows From All Tabs').all();\nif (!rawRead.some(t => t.json && !t.json.error)) {\n  const e = rawRead.find(t => t.json && t.json.error);\n  throw new Error('No rows could be read from the sheet tabs, stopping (next run will retry): ' + String(e ? e.json.error : 'empty result').slice(0, 200));\n}\n\n// --- Tracker rows (canonical outreach state), keyed by email ---\nconst tracker = {};\nfor (const t of $('Read Tracker State').all()) {\n  const j = t.json || {};\n  const em = String(j.email || '').trim().toLowerCase();\n  if (EMAIL_RE.test(em)) tracker[em] = j;\n}\n\n// --- Raw rows from all tabs ---\nconst tabItems = $('Select Raw Data Tabs').all();\nconst rawItems = $('Read Rows From All Tabs').all();\nconst out = [];\nconst seen = new Set();\n\nfor (const it of rawItems) {\n  const raw = it.json || {};\n  if (raw.error) continue; // a tab failed to read; its error item is skipped, run continues\n\n  // Resolve which tab this row came from (paired item -> tab list)\n  let idx = 0;\n  const p = it.pairedItem;\n  if (typeof p === 'number') idx = p;\n  else if (p && typeof p.item === 'number') idx = p.item;\n  const sourceTab = (tabItems[idx] && tabItems[idx].json.sheetTitle) || 'unknown';\n\n  const rawKeys = Object.keys(raw).filter(k => k !== 'row_number');\n\n  // Drop fully empty rows\n  const hasAnyValue = rawKeys.some(k => raw[k] !== null && raw[k] !== undefined && String(raw[k]).trim() !== '');\n  if (!hasAnyValue) continue;\n\n  // Map raw headers -> canonical fields\n  const byNorm = {};\n  for (const k of rawKeys) { const nk = norm(k); if (!(nk in byNorm)) byNorm[nk] = k; }\n  const used = new Set();\n  const row = {};\n  for (const [field, synonyms] of Object.entries(FIELD_SYNONYMS)) {\n    let val = '';\n    for (const syn of synonyms) {\n      const rk = byNorm[syn];\n      if (rk !== undefined && !used.has(rk)) {\n        const v = raw[rk];\n        if (v !== null && v !== undefined && String(v).trim() !== '') {\n          val = String(v).trim();\n          used.add(rk);\n          break;\n        }\n      }\n    }\n    row[field] = val;\n  }\n\n  // Drop rows with missing/invalid email addresses (per spec).\n  // One cell with several addresses becomes one contact per address.\n  const addrs = extractEmails(row.email);\n  if (addrs.length === 0) continue;\n  const multi = addrs.length > 1;\n  const baseRow = row;\n  for (const addr of addrs) {\n  const row = { ...baseRow };\n  row.email = addr;\n\n  // Dedupe across tabs\n  if (seen.has(row.email)) continue;\n  seen.add(row.email);\n\n  // Overlay Tracker state - Tracker is the source of truth for outreach state\n  const saved = tracker[row.email];\n  if (saved) {\n    for (const f of TRACKING_FIELDS) {\n      const v = saved[f];\n      if (v !== null && v !== undefined && String(v).trim() !== '') row[f] = String(v).trim();\n    }\n  }\n\n  // Defaults + flags: missing fields never break the row, they are just marked\n  const flags = [];\n  for (const f of OPTIONAL_INFO_FIELDS) if (!row[f]) flags.push('missing:' + f);\n  if (!row.status) row.status = 'Pending';\n  if (!row.reply_status) row.reply_status = 'No Reply';\n  const mc = parseInt(row.mail_count, 10);\n  row.mail_count = Number.isFinite(mc) && mc >= 0 ? mc : 0;\n  row.source_tab = sourceTab;\n  row.source_row = (raw.row_number !== undefined && raw.row_number !== null) ? raw.row_number : '';\n  // Shared multi-address row: never delete it from the source tab if one address bounces\n  if (multi) row.source_row = '';\n  row.data_flags = flags.join(', ');\n\n  out.push({ json: row });\n  }\n}\n\nreturn out;"
         },
         "id": "8d0eaa2e-f30e-40a5-a459-67f10c087e61",
         "name": "Normalize & Merge Dataset",
@@ -1116,10 +1116,9 @@
             "name": "Google Sheets account"
           }
         },
-        "onError": "continueRegularOutput",
         "retryOnFail": true,
-        "maxTries": 3,
-        "waitBetweenTries": 3000
+        "maxTries": 5,
+        "waitBetweenTries": 5000
       },
       {
         "parameters": {
@@ -1753,7 +1752,7 @@
       },
       {
         "parameters": {
-          "jsCode": "/*\n * Check Run Budget\n * Runs for the whole session (Workflow Config > session_minutes = 60, counted from when the session\n * started) and sends as many mails as it can. When the time is up, the remaining contacts are skipped\n * (untouched in the sheet). Sending also stops when the send window ends or Gmail reports a quota limit\n * (paused for 3 hours, see \"Classify Send Error\"). Every contact also refreshes the heartbeat that stops\n * a second scheduled run from starting while this one is working.\n */\nconst cfg = $('Workflow Config').first().json;\nconst sd = $getWorkflowStaticData('global');\nconst sessionMs = (Number(cfg.session_minutes) || 60) * 60000;\nconst startedAt = Number(sd.session_started_at) || Date.parse(cfg.run_started_at);\nconst elapsed = Date.now() - startedAt;\nsd.heartbeat = Date.now();\n\nconst hourIST = parseInt(new Intl.DateTimeFormat('en-GB', {\n  timeZone: cfg.timezone, hour: '2-digit', hour12: false,\n}).format(new Date()), 10);\nconst windowOver = hourIST >= Number(cfg.window_end_hour) || hourIST < Number(cfg.window_start_hour);\nconst quotaPaused = Number(sd.quota_blocked_until || 0) > Date.now();\n\nconst reason = elapsed >= sessionMs ? 'Session time used up'\n  : windowOver ? 'Send window ended'\n  : quotaPaused ? 'Gmail sending limit reached - paused, will resume automatically'\n  : '';\n\nreturn $input.all().map(i => {\n  const j = { ...i.json };\n  if (reason && (j.action === 'send' || j.action === 'close')) {\n    j.action = 'skip';\n    j.action_reason = reason;\n  }\n  return { json: j };\n});\n"
+          "jsCode": "/*\n * Check Run Budget\n * One run = one session: it sends as many mails as it can for `session_minutes` (60) counted from\n * the start of the run. When the time is up the remaining contacts are skipped (untouched in the\n * sheet), the run finishes and the master switch is set to OFF.\n * Sending also stops when the send window ends or Gmail reports a quota limit (see \"Classify Send Error\").\n */\nconst cfg = $('Workflow Config').first().json;\nconst sessionMs = (Number(cfg.session_minutes) || 60) * 60000;\nconst elapsed = Date.now() - Date.parse(cfg.run_started_at);\n\nconst hourIST = parseInt(new Intl.DateTimeFormat('en-GB', {\n  timeZone: cfg.timezone, hour: '2-digit', hour12: false,\n}).format(new Date()), 10);\nconst windowOver = hourIST >= Number(cfg.window_end_hour) || hourIST < Number(cfg.window_start_hour);\nconst quotaPaused = Number($getWorkflowStaticData('global').quota_blocked_until || 0) > Date.now();\n\nconst reason = elapsed >= sessionMs ? 'Session time used up'\n  : windowOver ? 'Send window ended'\n  : quotaPaused ? 'Gmail sending limit reached - paused'\n  : '';\n\nreturn $input.all().map(i => {\n  const j = { ...i.json };\n  if (reason && (j.action === 'send' || j.action === 'close')) {\n    j.action = 'skip';\n    j.action_reason = reason;\n  }\n  return { json: j };\n});\n"
         },
         "id": "306075a7-26a3-4061-aa5c-1a2698ff60de",
         "name": "Check Run Budget",
@@ -1807,7 +1806,7 @@
           "sendBody": true,
           "contentType": "json",
           "specifyBody": "json",
-          "jsonBody": "={\"values\": [[\"OFF\"]]}",
+          "jsonBody": "={{ JSON.stringify({ values: [['OFF']] }) }}",
           "options": {}
         },
         "id": "d12bd3fe-6527-4036-9639-f8405fc8d275",
@@ -1825,20 +1824,121 @@
           }
         },
         "retryOnFail": true,
-        "maxTries": 3,
-        "waitBetweenTries": 3000
+        "maxTries": 5,
+        "waitBetweenTries": 5000
+      },
+      {
+        "typeVersion": 4.2,
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "Z0yZa2VElxJJ9Bkg",
+            "name": "Google Sheets account"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 5,
+        "waitBetweenTries": 5000,
+        "parameters": {
+          "method": "GET",
+          "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.spreadsheet_id }}/values/{{ encodeURIComponent($('Workflow Config').first().json.settings_tab + '!A2') }}",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "googleSheetsOAuth2Api",
+          "options": {}
+        },
+        "id": "c3d0fe29-b0b8-45a9-b901-92e5b9e21f03",
+        "name": "Re-check Switch",
+        "type": "n8n-nodes-base.httpRequest",
+        "position": [
+          -2140,
+          920
+        ]
       },
       {
         "parameters": {
-          "jsCode": "// Session finished and the master switch is now OFF: forget the session so the next ON starts a fresh one.\nconst sd = $getWorkflowStaticData('global');\ndelete sd.session_started_at;\ndelete sd.heartbeat;\nreturn [{ json: { master_switch: 'OFF', note: 'Session finished - master switch set to OFF automatically' } }];"
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "loose",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "4620135e-60f5-43ba-af69-03749da470d9",
+                "leftValue": "={{ String((($json.values || [[]])[0] || [])[0] || '').trim().toUpperCase() === 'ON' }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
         },
-        "id": "44d5fbdd-900e-4b7f-b37c-750d0bb954fd",
-        "name": "Reset Session",
+        "id": "ccb97f4e-ccc5-4b17-af6e-d243a0b19271",
+        "name": "Still ON?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          -1920,
+          920
+        ]
+      },
+      {
+        "typeVersion": 4.2,
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "Z0yZa2VElxJJ9Bkg",
+            "name": "Google Sheets account"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 5,
+        "waitBetweenTries": 5000,
+        "parameters": {
+          "method": "PUT",
+          "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Workflow Config').first().json.spreadsheet_id }}/values/{{ encodeURIComponent($('Workflow Config').first().json.settings_tab + '!A2') }}?valueInputOption=RAW",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "googleSheetsOAuth2Api",
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ values: [['RUNNING ' + $('Workflow Config').first().json.run_started_at]] }) }}",
+          "options": {}
+        },
+        "id": "eed68537-a4af-43a9-8e4b-331336c6cb50",
+        "name": "Mark Session Running",
+        "type": "n8n-nodes-base.httpRequest",
+        "position": [
+          -1700,
+          920
+        ]
+      },
+      {
+        "parameters": {},
+        "id": "a23bf9d4-b153-4934-b637-4f15408cfd48",
+        "name": "Halt (another run active)",
+        "type": "n8n-nodes-base.noOp",
+        "typeVersion": 1,
+        "position": [
+          -1920,
+          1100
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "// The switch calls above replaced the item list; hand the ordered contacts back to the loop.\nreturn $('Order Work By Tab').all().map(i => ({ json: { ...i.json } }));"
+        },
+        "id": "1e19ac62-acbc-4204-9236-0c25765df06d",
+        "name": "Restore Work Items",
         "type": "n8n-nodes-base.code",
         "typeVersion": 2,
         "position": [
-          -2640,
-          1168
+          -1480,
+          920
         ]
       }
     ],
@@ -2367,7 +2467,7 @@
         "main": [
           [
             {
-              "node": "Loop Over Contacts",
+              "node": "Re-check Switch",
               "type": "main",
               "index": 0
             }
@@ -2394,16 +2494,72 @@
       },
       "Turn Master Switch OFF": {
         "main": [
+          []
+        ]
+      },
+      "Run Summary": {
+        "main": [
           [
             {
-              "node": "Reset Session",
+              "node": "Turn Master Switch OFF",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "Schedule Trigger (Every 5 min)": {
+      "Re-check Switch": {
+        "main": [
+          [
+            {
+              "node": "Still ON?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Still ON?": {
+        "main": [
+          [
+            {
+              "node": "Mark Session Running",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Halt (another run active)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Mark Session Running": {
+        "main": [
+          [
+            {
+              "node": "Restore Work Items",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Restore Work Items": {
+        "main": [
+          [
+            {
+              "node": "Loop Over Contacts",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Schedule Trigger (Every 15 min)": {
         "main": [
           [
             {
